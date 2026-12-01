@@ -435,6 +435,7 @@ impl HeadlessServer {
             crate::render_prof::event("loop.tick");
             crate::render_prof::flush_if_due();
             self.app.reap_finished_detached_processes();
+            self.app.wake_focused_hibernated_agent();
 
             // If shutdown has been initiated, complete it and exit.
             if self.shutting_down {
@@ -3330,6 +3331,14 @@ impl HeadlessServer {
 
         if self.git_refresh_scheduled() {
             self.app.start_git_status_refresh_if_due(now);
+        }
+
+        if self
+            .app
+            .next_hibernate_deadline()
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.app.run_hibernate_scan(now);
         }
 
         if self

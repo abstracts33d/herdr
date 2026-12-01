@@ -96,6 +96,52 @@ impl App {
         changed
     }
 
+    /// The terminal id attached to the currently focused pane, if any.
+    fn focused_terminal_id(&self) -> Option<crate::terminal::TerminalId> {
+        let ws_idx = self.state.active?;
+        let ws = self.state.workspaces.get(ws_idx)?;
+        let pane_id = ws.focused_pane_id()?;
+        Some(ws.pane_state(pane_id)?.attached_terminal_id.clone())
+    }
+
+    /// Wake the focused pane's agent when it is hibernated: resume its native
+    /// session (reusing the pending resume plan stashed at hibernate time) and
+    /// clear the hibernated marker. Cheap no-op when the focused pane is live or
+    /// not an agent. Called once per server loop iteration.
+    pub(crate) fn wake_focused_hibernated_agent(&mut self) -> bool {
+        let Some(terminal_id) = self.focused_terminal_id() else {
+            return false;
+        };
+        if !self
+            .state
+            .terminals
+            .get(&terminal_id)
+            .is_some_and(crate::terminal::TerminalState::is_hibernated)
+        {
+            return false;
+        }
+        // The candidate carries the pane's current rows/cols for the respawn.
+        let Some(candidate) = self
+            .pending_agent_resume_candidates()
+            .into_iter()
+            .find(|candidate| candidate.terminal_id == terminal_id)
+        else {
+            return false;
+        };
+        let woke = self.start_pending_agent_resume_for_terminal(
+            &terminal_id,
+            candidate.rows,
+            candidate.cols,
+            true,
+        );
+        if woke {
+            if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
+                terminal.set_hibernated(false);
+            }
+        }
+        woke
+    }
+
     fn pending_agent_resume_candidates(&self) -> Vec<PendingAgentResumeCandidate> {
         let terminal_area = self.state.view.terminal_area;
         if terminal_area.width == 0 || terminal_area.height == 0 {

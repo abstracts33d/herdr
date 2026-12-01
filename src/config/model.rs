@@ -281,6 +281,34 @@ impl Default for SessionConfig {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct HibernateConfig {
+    /// Hibernate idle agent panes: stop the agent process to free memory and
+    /// resume it from its native session when the pane is next used. Default:
+    /// false.
+    pub enabled: bool,
+    /// Seconds an agent must sit idle (prompt visible, nothing running) before
+    /// it is hibernated. Zero keeps idle agents resident (only `max_live_agents`
+    /// applies). Default: 900.
+    pub idle_timeout_seconds: u64,
+    /// Hard ceiling on resident agent processes. When more than this many agents
+    /// are live, the longest-idle ones are hibernated regardless of the timeout;
+    /// a working or blocked agent is never hibernated to meet the ceiling. Zero
+    /// means no ceiling. Default: 0.
+    pub max_live_agents: usize,
+}
+
+impl Default for HibernateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            idle_timeout_seconds: 900,
+            max_live_agents: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfigReloadStatus {
@@ -315,6 +343,7 @@ pub struct Config {
     pub theme: ThemeConfig,
     pub terminal: TerminalConfig,
     pub session: SessionConfig,
+    pub hibernate: HibernateConfig,
     pub server: ServerConfig,
     pub update: UpdateConfig,
     pub keys: KeysConfig,

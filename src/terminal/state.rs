@@ -162,6 +162,12 @@ pub struct TerminalState {
     agent_process_acquisition_pending: bool,
     pub pending_agent_resume_plan: Option<crate::agent_resume::AgentResumePlan>,
     pub restore_error: Option<String>,
+    /// When the agent last entered `AgentState::Idle`. `None` whenever the agent
+    /// is not idle. Drives the hibernate idle timer and the LRU eviction order.
+    idle_since: Option<Instant>,
+    /// True while this terminal's agent process has been hibernated (runtime
+    /// dropped to free memory) and is waiting to be resumed on next use.
+    hibernated: bool,
 }
 
 impl TerminalState {
@@ -202,7 +208,57 @@ impl TerminalState {
             agent_process_acquisition_pending: false,
             pending_agent_resume_plan: None,
             restore_error: None,
+            idle_since: None,
+            hibernated: false,
         }
+    }
+
+    /// Maintain the hibernate idle timer: stamp the instant the agent first
+    /// becomes `Idle`, and clear it whenever the agent is in any other state.
+    /// Called once per hibernate scan (the scan is the only caller with `now`).
+    pub(crate) fn note_idle_tick(&mut self, now: Instant) {
+        if self.state == AgentState::Idle {
+            if self.idle_since.is_none() {
+                self.idle_since = Some(now);
+            }
+        } else {
+            self.idle_since = None;
+        }
+    }
+
+    /// When the agent last became idle, if it is idle now. Doubles as the LRU
+    /// key for `max_live_agents` eviction (earliest = longest idle).
+    pub(crate) fn idle_since(&self) -> Option<Instant> {
+        self.idle_since
+    }
+
+    pub(crate) fn is_hibernated(&self) -> bool {
+        self.hibernated
+    }
+
+    pub(crate) fn set_hibernated(&mut self, hibernated: bool) {
+        self.hibernated = hibernated;
+        if hibernated {
+            self.idle_since = None;
+        }
+    }
+
+    /// Whether this terminal's agent can be hibernated right now: idle at a
+    /// prompt, not mid-process-acquisition, carrying a resumable session, and
+    /// not already hibernated. A ctrl-z-backgrounded agent detects as a plain
+    /// shell (not `Idle`), so the state check already excludes it.
+    pub(crate) fn is_hibernatable(&self) -> bool {
+        self.state == AgentState::Idle
+            && !self.agent_process_acquisition_pending
+            && !self.hibernated
+            && self.persisted_agent_session.is_some()
+    }
+
+    /// Build the `claude --resume <uuid>` plan used to wake this terminal, if it
+    /// has a persisted agent session. Mirrors the restore path.
+    pub(crate) fn hibernate_resume_plan(&self) -> Option<crate::agent_resume::AgentResumePlan> {
+        let session = self.persisted_agent_session.as_ref()?;
+        crate::agent_resume::plan(&session.source, &session.agent, &session.session_ref)
     }
 
     pub fn set_detected_agent_process_at(

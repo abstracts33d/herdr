@@ -18,6 +18,7 @@ pub(crate) use api_helpers::limit_snapshot_lines;
 mod creation;
 mod custom_commands;
 mod git_refresh;
+mod hibernate;
 mod ids;
 mod popup;
 mod runtime;
@@ -143,6 +144,8 @@ pub struct App {
     pub(crate) pending_host_appearance_deadline: Option<Instant>,
     pane_host_appearance: Option<crate::terminal_theme::HostAppearance>,
     startup_per_agent_delay: Duration,
+    hibernate: hibernate::HibernatePolicy,
+    hibernate_next_scan: Instant,
     next_agent_resume_at: Option<Instant>,
     pub(crate) session_save_deadline: Option<Instant>,
     pub(crate) session_save_thread: Option<std::thread::JoinHandle<()>>,
@@ -669,6 +672,12 @@ impl App {
             startup_per_agent_delay: Duration::from_millis(
                 config.session.startup_per_agent_delay_ms.into(),
             ),
+            hibernate: hibernate::HibernatePolicy {
+                enabled: config.hibernate.enabled,
+                idle_timeout: Duration::from_secs(config.hibernate.idle_timeout_seconds),
+                max_live_agents: config.hibernate.max_live_agents,
+            },
+            hibernate_next_scan: Instant::now(),
             next_agent_resume_at: None,
             session_save_deadline: None,
             session_save_thread: None,
@@ -878,6 +887,14 @@ impl App {
         let mut diagnostics = load_diagnostics.to_vec();
         let invalid_section =
             |section: &str| invalid_sections.iter().any(|invalid| invalid == section);
+
+        if !invalid_section("hibernate") {
+            self.hibernate = hibernate::HibernatePolicy {
+                enabled: config.hibernate.enabled,
+                idle_timeout: Duration::from_secs(config.hibernate.idle_timeout_seconds),
+                max_live_agents: config.hibernate.max_live_agents,
+            };
+        }
 
         if !invalid_section("keys") {
             match config.live_keybinds_with_diagnostics() {
