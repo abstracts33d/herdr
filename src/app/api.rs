@@ -206,6 +206,18 @@ impl App {
             return self.handle_api_worktree_remove_finished(*result);
         }
 
+        if let AppEvent::PaneDied { pane_id, .. } = &ev {
+            // Hibernation stops the agent process on purpose; the pane keeps
+            // its layout slot and session and waits for wake-on-focus.
+            if self.pane_terminal_is_hibernated(*pane_id) {
+                tracing::debug!(
+                    pane = pane_id.raw(),
+                    "ignoring process exit of hibernated agent pane"
+                );
+                return Vec::new();
+            }
+        }
+
         let mut worktree_restore_updates = Vec::new();
         if let AppEvent::PaneDied { pane_id, .. } = &ev {
             if self
@@ -536,6 +548,12 @@ impl App {
         if was_overlay_active && self.state.active == Some(overlay.ws_idx) {
             self.state.mode = Mode::Terminal;
         }
+    }
+
+    fn pane_terminal_is_hibernated(&self, pane_id: crate::layout::PaneId) -> bool {
+        self.find_pane(pane_id)
+            .and_then(|(_, pane_state)| self.state.terminals.get(&pane_state.attached_terminal_id))
+            .is_some_and(crate::terminal::TerminalState::is_hibernated)
     }
 
     fn runtime_exit_action(&self, pane_id: crate::layout::PaneId) -> RuntimeExitAction {
@@ -2047,6 +2065,62 @@ mod tests {
         assert_eq!(overlay_tab.layout.focused(), previous_focus);
         assert!(overlay_tab.zoomed);
         assert!(app.overlay_panes.is_empty());
+    }
+
+    #[test]
+    fn pane_died_of_hibernated_terminal_keeps_pane_tab_and_workspace() {
+        let event_hub = crate::api::EventHub::default();
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            event_hub.clone(),
+        );
+        let workspace = crate::workspace::Workspace::test_new("hibernated");
+        let root = workspace.tabs[0].root_pane;
+        app.state.workspaces = vec![workspace];
+        app.state.ensure_test_terminals();
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&root]
+            .attached_terminal_id
+            .clone();
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+            source: "herdr:claude".into(),
+            agent: "claude".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id(
+                "11111111-2222-3333-4444-555555555555",
+            )
+            .unwrap(),
+        });
+        terminal.set_hibernated(true);
+
+        app.handle_internal_event(AppEvent::PaneDied {
+            pane_id: root,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+
+        assert_eq!(
+            app.state.workspaces.len(),
+            1,
+            "hibernated pane's workspace must survive its process exit"
+        );
+        assert!(
+            app.state.workspaces[0].tabs[0].panes.contains_key(&root),
+            "hibernated pane must survive its process exit"
+        );
+        assert!(
+            app.state.terminals.contains_key(&terminal_id),
+            "hibernated terminal state must survive its process exit"
+        );
+        let events = event_hub.events_after(0);
+        assert!(
+            !events
+                .iter()
+                .any(|(_, event)| event.event == crate::api::schema::EventKind::PaneExited),
+            "a hibernated agent's exit is not a pane exit"
+        );
     }
 
     #[test]

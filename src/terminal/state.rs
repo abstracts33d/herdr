@@ -168,6 +168,10 @@ pub struct TerminalState {
     /// True while this terminal's agent process has been hibernated (runtime
     /// dropped to free memory) and is waiting to be resumed on next use.
     hibernated: bool,
+    /// The agent session stashed when the terminal was hibernated. The dead
+    /// process's release and detection paths clear the live identity fields;
+    /// this copy keeps the session persistable until the agent is woken.
+    hibernated_session: Option<crate::agent_resume::PersistedAgentSession>,
 }
 
 impl TerminalState {
@@ -210,6 +214,7 @@ impl TerminalState {
             restore_error: None,
             idle_since: None,
             hibernated: false,
+            hibernated_session: None,
         }
     }
 
@@ -240,7 +245,16 @@ impl TerminalState {
         self.hibernated = hibernated;
         if hibernated {
             self.idle_since = None;
+            self.hibernated_session = self.persisted_agent_session.clone();
+        } else {
+            self.hibernated_session = None;
         }
+    }
+
+    /// The session stashed at hibernate time, for persistence while the live
+    /// identity fields are cleared by the dead process's release paths.
+    pub(crate) fn hibernated_session(&self) -> Option<&crate::agent_resume::PersistedAgentSession> {
+        self.hibernated_session.as_ref()
     }
 
     /// Whether this terminal's agent can be hibernated right now: idle at a

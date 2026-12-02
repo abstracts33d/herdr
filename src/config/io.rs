@@ -7,6 +7,7 @@ use super::{model::LoadedConfig, Config, CONFIG_PATH_ENV_VAR};
 const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "advanced",
     "experimental",
+    "hibernate",
     "keys",
     "onboarding",
     "remote",
@@ -326,6 +327,14 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
         &mut diagnostics,
         &mut invalid_sections,
         |section| config.server = section,
+    );
+    load_live_section(
+        table,
+        "hibernate",
+        "hibernate config",
+        &mut diagnostics,
+        &mut invalid_sections,
+        |section| config.hibernate = section,
     );
     load_live_section(
         table,
@@ -936,6 +945,29 @@ delivery = "herdr"
             loaded.config.ui.toast.delivery,
             super::super::ToastDelivery::Herdr
         );
+    }
+
+    #[test]
+    fn load_live_config_applies_hibernate_section() {
+        let loaded = load_live_config_from_str(
+            r#"
+[hibernate]
+enabled = true
+idle_timeout_seconds = 60
+max_live_agents = 2
+"#,
+        )
+        .unwrap();
+
+        assert!(loaded.config.hibernate.enabled);
+        assert_eq!(loaded.config.hibernate.idle_timeout_seconds, 60);
+        assert_eq!(loaded.config.hibernate.max_live_agents, 2);
+        assert!(
+            loaded.diagnostics.is_empty(),
+            "hibernate is a known section: {:?}",
+            loaded.diagnostics
+        );
+        assert!(loaded.invalid_sections.is_empty());
     }
 
     #[test]

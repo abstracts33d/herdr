@@ -364,6 +364,7 @@ fn capture_tab(
             terminal
                 .persisted_agent_session
                 .as_ref()
+                .or_else(|| terminal.hibernated_session())
                 .map(|session| PaneAgentSessionSnapshot {
                     source: session.source.clone(),
                     agent: session.agent.clone(),
@@ -1303,6 +1304,43 @@ mod tests {
             crate::agent_resume::AgentSessionRefKind::Path
         );
         assert_eq!(agent_session.value, session_path);
+    }
+
+    #[test]
+    fn capture_keeps_agent_session_of_hibernated_terminal_after_identity_clear() {
+        let mut state = state_with_workspaces(&["one"]);
+        let root = state.workspaces[0].tabs[0].root_pane;
+        state.ensure_test_terminals();
+        let terminal_id = state.workspaces[0].tabs[0].panes[&root]
+            .attached_terminal_id
+            .clone();
+        let terminal = state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+            source: "herdr:claude".into(),
+            agent: "claude".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id(
+                "11111111-2222-3333-4444-555555555555",
+            )
+            .unwrap(),
+        });
+        terminal.set_hibernated(true);
+        // The dead process's release path wipes the live identity; the
+        // hibernated stash must keep the session reachable for persistence.
+        terminal.clear_agent_runtime_identity_after_respawn();
+
+        let snapshot = capture_from_state(&state);
+        let agent_session = snapshot.workspaces[0].tabs[0].panes[&root.raw()]
+            .agent_session
+            .as_ref()
+            .expect("hibernated terminal keeps its agent session in the snapshot");
+
+        assert_eq!(agent_session.source, "herdr:claude");
+        assert_eq!(agent_session.agent, "claude");
+        assert_eq!(
+            agent_session.kind,
+            crate::agent_resume::AgentSessionRefKind::Id
+        );
+        assert_eq!(agent_session.value, "11111111-2222-3333-4444-555555555555");
     }
 
     #[test]
