@@ -120,12 +120,20 @@ impl App {
         {
             return false;
         }
-        // The candidate carries the pane's current rows/cols for the respawn.
+        // Clear the marker first: candidates exclude hibernated terminals. The
+        // candidate carries the pane's current rows/cols for the respawn; a
+        // failed wake re-parks the terminal.
+        if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
+            terminal.set_hibernated(false);
+        }
         let Some(candidate) = self
             .pending_agent_resume_candidates()
             .into_iter()
             .find(|candidate| candidate.terminal_id == terminal_id)
         else {
+            if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
+                terminal.set_hibernated(true);
+            }
             return false;
         };
         let woke = self.start_pending_agent_resume_for_terminal(
@@ -134,9 +142,9 @@ impl App {
             candidate.cols,
             true,
         );
-        if woke {
+        if !woke {
             if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
-                terminal.set_hibernated(false);
+                terminal.set_hibernated(true);
             }
         }
         woke
@@ -168,6 +176,13 @@ impl App {
                     else {
                         continue;
                     };
+                    // A hibernated terminal's stashed plan is not pending work:
+                    // only a wake (focus or direct attach) may consume it, or the
+                    // resume sweep would respawn the agent right after the
+                    // hibernate scan parked it.
+                    if terminal.is_hibernated() {
+                        continue;
+                    }
                     let Some(plan) = terminal.pending_agent_resume_plan.clone() else {
                         continue;
                     };
@@ -359,6 +374,10 @@ impl App {
         if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
             terminal.pending_agent_resume_plan = None;
             terminal.respawn_shell_on_exit = false;
+            // Any successful resume makes the agent live again; without this a
+            // woken terminal would stay flagged and invisible to the hibernate
+            // scan forever.
+            terminal.set_hibernated(false);
         }
         true
     }
@@ -993,6 +1012,84 @@ mod tests {
                 .current_size(),
             (28, 98)
         );
+
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_sweep_never_consumes_a_hibernated_terminals_plan() {
+        let mut app = test_app();
+        let workspace = crate::workspace::Workspace::test_new("hibernated");
+        let pane_id = workspace.tabs[0].root_pane;
+        let terminal_id = workspace.terminal_id(pane_id).cloned().unwrap();
+        app.state.view.pane_infos = workspace.tabs[0]
+            .layout
+            .panes(ratatui::layout::Rect::new(0, 0, 100, 30));
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+        app.state.view.terminal_area = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let terminal = app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .expect("test terminal should exist");
+        terminal.pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
+            agent: "claude".into(),
+            argv: vec!["claude".into(), "--resume".into(), "hibernated".into()],
+            dedupe_key: "herdr:claude\0claude\0Id\0hibernated".into(),
+        });
+        terminal.set_hibernated(true);
+
+        let now = Instant::now();
+        app.sync_pending_agent_resume_deadline(now);
+        assert!(
+            app.pending_agent_resume_deadline.is_none(),
+            "a hibernated terminal's stashed plan must not arm the resume sweep"
+        );
+        assert!(!app.start_pending_agent_resumes(now, true));
+        assert!(app.terminal_runtimes.get(&terminal_id).is_none());
+        let terminal = &app.state.terminals[&terminal_id];
+        assert!(
+            terminal.pending_agent_resume_plan.is_some(),
+            "the stashed wake plan must survive the sweep"
+        );
+        assert!(terminal.is_hibernated());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wake_resumes_focused_hibernated_terminal_and_clears_marker() {
+        let mut app = test_app();
+        let workspace = crate::workspace::Workspace::test_new("hibernated");
+        let pane_id = workspace.tabs[0].root_pane;
+        let terminal_id = workspace.terminal_id(pane_id).cloned().unwrap();
+        app.state.view.pane_infos = workspace.tabs[0]
+            .layout
+            .panes(ratatui::layout::Rect::new(0, 0, 100, 30));
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+        app.state.view.terminal_area = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let terminal = app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .expect("test terminal should exist");
+        terminal.pending_agent_resume_plan = Some(crate::agent_resume::AgentResumePlan {
+            agent: "codex".into(),
+            argv: long_running_test_argv(),
+            dedupe_key: "herdr:codex\0codex\0Id\0hibernated".into(),
+        });
+        terminal.set_hibernated(true);
+
+        assert!(app.wake_focused_hibernated_agent());
+        assert!(app.terminal_runtimes.get(&terminal_id).is_some());
+        let terminal = &app.state.terminals[&terminal_id];
+        assert!(!terminal.is_hibernated());
+        assert!(terminal.pending_agent_resume_plan.is_none());
 
         for (_, runtime) in app.terminal_runtimes.drain() {
             runtime.shutdown();
