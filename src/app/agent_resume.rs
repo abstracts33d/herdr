@@ -97,7 +97,7 @@ impl App {
     }
 
     /// The terminal id attached to the currently focused pane, if any.
-    fn focused_terminal_id(&self) -> Option<crate::terminal::TerminalId> {
+    pub(crate) fn focused_terminal_id(&self) -> Option<crate::terminal::TerminalId> {
         let ws_idx = self.state.active?;
         let ws = self.state.workspaces.get(ws_idx)?;
         let pane_id = ws.focused_pane_id()?;

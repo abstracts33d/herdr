@@ -245,10 +245,16 @@ impl TerminalState {
         self.hibernated = hibernated;
         if hibernated {
             self.idle_since = None;
-            self.hibernated_session = self.persisted_agent_session.clone();
-        } else {
-            self.hibernated_session = None;
+            // Never overwrite a good stash with the cleared live field: a wake
+            // that fails re-parks the terminal after the dead process's release
+            // path has already emptied `persisted_agent_session`.
+            if self.persisted_agent_session.is_some() {
+                self.hibernated_session = self.persisted_agent_session.clone();
+            }
         }
+        // Clearing the marker deliberately keeps the stash. A wake toggles the
+        // marker off before the resume runs, and the session is only reachable
+        // again once the woken agent reports it (set_persisted_agent_session).
     }
 
     /// The session stashed at hibernate time, for persistence while the live
@@ -1508,6 +1514,8 @@ impl TerminalState {
         session: crate::agent_resume::PersistedAgentSession,
     ) {
         self.persisted_agent_session = Some(session);
+        // A reported session supersedes anything stashed at hibernate time.
+        self.hibernated_session = None;
     }
 
     pub fn set_managed_agent_launch_session(

@@ -57,10 +57,14 @@ impl HibernatePolicy {
 fn select_hibernation_targets(
     terminals: &HashMap<TerminalId, TerminalState>,
     is_live: &dyn Fn(&TerminalId) -> bool,
+    focused: Option<&TerminalId>,
     policy: &HibernatePolicy,
     now: Instant,
 ) -> Vec<TerminalId> {
-    let live_hibernatable = |t: &&TerminalState| t.is_hibernatable() && is_live(&t.id);
+    // The focused pane is never parked: wake-on-focus would respawn it on the
+    // next tick, and that park/wake pair is what loses the agent's session.
+    let live_hibernatable =
+        |t: &&TerminalState| t.is_hibernatable() && is_live(&t.id) && focused != Some(&t.id);
 
     let mut targets: Vec<TerminalId> = Vec::new();
 
@@ -136,9 +140,11 @@ impl App {
             terminal.note_idle_tick(now);
         }
 
+        let focused = self.focused_terminal_id();
         let targets = select_hibernation_targets(
             &self.state.terminals,
             &|id| self.terminal_runtimes.get(id).is_some(),
+            focused.as_ref(),
             &self.hibernate,
             now,
         );
@@ -264,6 +270,53 @@ mod tests {
     }
 
     #[test]
+    fn the_focused_agent_is_never_hibernated() {
+        let t0 = Instant::now();
+        let policy = HibernatePolicy {
+            enabled: true,
+            idle_timeout: Duration::ZERO, // timeout off; only the ceiling applies
+            max_live_agents: 1,
+        };
+
+        // The focused agent is the longest idle, so the ceiling would evict it
+        // first if focus were not excluded.
+        let focused = idle_agent_terminal(t0);
+        let focused_id = focused.id.clone();
+        let other = idle_agent_terminal(t0 + Duration::from_secs(10));
+        let other_id = other.id.clone();
+
+        let terminals = map(vec![focused, other]);
+        let now = t0 + Duration::from_secs(60);
+
+        let targets =
+            select_hibernation_targets(&terminals, &all_live, Some(&focused_id), &policy, now);
+
+        assert_eq!(
+            targets,
+            vec![other_id],
+            "the ceiling evicts the unfocused agent, never the one in view"
+        );
+    }
+
+    #[test]
+    fn a_wake_attempt_keeps_the_session_stashed_at_hibernate_time() {
+        let mut terminal = idle_agent_terminal(Instant::now());
+        terminal.set_hibernated(true);
+        // The dead agent process's release path clears the live identity.
+        terminal.persisted_agent_session = None;
+
+        // `wake_focused_hibernated_agent` clears the marker before it looks for
+        // a candidate and sets it again when the wake does not happen.
+        terminal.set_hibernated(false);
+        terminal.set_hibernated(true);
+
+        assert!(
+            terminal.hibernated_session().is_some(),
+            "a wake attempt must not destroy the stashed session"
+        );
+    }
+
+    #[test]
     fn idle_timeout_selects_only_safe_idle_past_timeout() {
         let t0 = Instant::now();
         let timeout = Duration::from_secs(900);
@@ -282,7 +335,7 @@ mod tests {
         let terminals = map(vec![past, recent, working]);
         let now = t0 + timeout + Duration::from_secs(1);
 
-        let targets = select_hibernation_targets(&terminals, &all_live, &policy, now);
+        let targets = select_hibernation_targets(&terminals, &all_live, None, &policy, now);
         assert_eq!(
             targets,
             vec![past_id],
@@ -305,7 +358,7 @@ mod tests {
 
         let no_runtime = |_: &TerminalId| false;
         assert!(
-            select_hibernation_targets(&terminals, &no_runtime, &policy, now).is_empty(),
+            select_hibernation_targets(&terminals, &no_runtime, None, &policy, now).is_empty(),
             "a terminal with no live runtime cannot be hibernated"
         );
     }
@@ -330,7 +383,7 @@ mod tests {
         let now = t0 + Duration::from_secs(30);
 
         let targets: HashSet<TerminalId> =
-            select_hibernation_targets(&terminals, &all_live, &policy, now)
+            select_hibernation_targets(&terminals, &all_live, None, &policy, now)
                 .into_iter()
                 .collect();
         let expected: HashSet<TerminalId> = [oldest_id, middle_id].into_iter().collect();
@@ -365,7 +418,7 @@ mod tests {
         let now = t0 + Duration::from_secs(10);
 
         assert!(
-            select_hibernation_targets(&terminals, &all_live, &policy, now).is_empty(),
+            select_hibernation_targets(&terminals, &all_live, None, &policy, now).is_empty(),
             "a working agent is never evicted to meet the ceiling"
         );
     }
